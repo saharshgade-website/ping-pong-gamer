@@ -1,0 +1,838 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Ping Pong 3D</title>
+<style>
+* { margin:0; padding:0; box-sizing:border-box; }
+body { background:#000; overflow:hidden; font-family:'Segoe UI',system-ui,sans-serif;
+       touch-action:none; overscroll-behavior:none; user-select:none; }
+#c { display:block; width:100vw; height:100vh; }
+#hud { position:absolute; top:0; left:0; width:100%; pointer-events:none;
+  display:flex; justify-content:space-between; align-items:flex-start; padding:20px 36px; }
+.score-block { text-align:center; }
+.score-label { font-size:10px; letter-spacing:4px; text-transform:uppercase;
+  color:rgba(255,255,255,0.35); margin-bottom:2px; }
+.score-num { font-size:clamp(36px,6vw,64px); font-weight:900; line-height:1; }
+.score-num.you { color:#60d4ff; text-shadow:0 0 28px rgba(96,212,255,0.7); }
+.score-num.ai  { color:#ff6060; text-shadow:0 0 28px rgba(255,96,96,0.7); }
+#vs { position:absolute; top:22px; left:50%; transform:translateX(-50%);
+  font-size:11px; color:rgba(255,255,255,0.18); letter-spacing:5px; pointer-events:none; }
+#overlay { position:absolute; inset:0; display:flex; flex-direction:column;
+  align-items:center; justify-content:center;
+  background:rgba(0,0,0,0.82); backdrop-filter:blur(10px); transition:opacity 0.5s; }
+#overlay.hidden { opacity:0; pointer-events:none; }
+#overlay h1 { font-size:clamp(32px,6vw,58px); font-weight:900; color:#fff;
+  letter-spacing:-1px; margin-bottom:8px; }
+#overlay p  { font-size:15px; color:rgba(255,255,255,0.42); margin-bottom:36px; }
+#start-btn  { background:linear-gradient(135deg,#60d4ff,#2a7fff); color:#000;
+  border:none; padding:17px 52px; font-size:17px; font-weight:800; border-radius:50px;
+  cursor:pointer; min-width:180px; box-shadow:0 0 44px rgba(96,212,255,0.45);
+  transition:transform .15s; }
+#start-btn:hover { transform:scale(1.05); }
+#tip { position:absolute; bottom:18px; left:50%; transform:translateX(-50%);
+  font-size:11px; color:rgba(255,255,255,0.18); letter-spacing:2px;
+  pointer-events:none; white-space:nowrap; }
+#jzone { position:absolute; bottom:0; left:0; width:100%; height:42%;
+  display:none; touch-action:none; }
+#jbase { position:absolute; border-radius:50%; width:130px; height:130px;
+  background:rgba(255,255,255,0.05); border:1.5px solid rgba(255,255,255,0.15);
+  transform:translate(-50%,-50%); pointer-events:none; display:none; }
+#jknob { position:absolute; border-radius:50%; width:58px; height:58px;
+  background:rgba(96,212,255,0.5); border:2px solid rgba(96,212,255,0.9);
+  transform:translate(-50%,-50%); pointer-events:none; display:none; }
+@media (pointer:coarse) { #jzone { display:block; } #tip { display:none; } }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hud">
+  <div class="score-block">
+    <div class="score-label">You</div>
+    <div class="score-num you" id="s-player">0</div>
+    <div id="serve-you" style="font-size:11px;letter-spacing:2px;color:#60d4ff;margin-top:4px;opacity:0;">● SERVE</div>
+  </div>
+  <div class="score-block">
+    <div class="score-label">AI</div>
+    <div class="score-num ai" id="s-ai">0</div>
+    <div id="serve-ai" style="font-size:11px;letter-spacing:2px;color:#ff6060;margin-top:4px;opacity:0;">● SERVE</div>
+  </div>
+</div>
+<div id="vs">VS</div>
+<div id="rally-msg" style="position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);
+  font-size:22px;font-weight:800;color:#fff;letter-spacing:2px;pointer-events:none;
+  opacity:0;transition:opacity 0.3s;text-shadow:0 0 20px rgba(255,255,255,0.8);"></div>
+<div id="overlay">
+  <h1 id="ov-title">Ping Pong 3D</h1>
+  <p id="ov-sub">First to 11 · deuce at 10-10 · serve alternates every 2 points</p>
+  <button id="start-btn">Serve</button>
+</div>
+<div id="tip">MOUSE — MOVE PADDLE FREELY · ARROW KEYS ALSO WORK</div>
+<div id="jzone"><div id="jbase"></div><div id="jknob"></div></div>
+
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.165.0/build/three.module.js"}}
+</script>
+<script type="module">
+import * as THREE from 'three';
+
+// ═══════════════════════════════════════════════════════════════
+// RENDERER
+// ═══════════════════════════════════════════════════════════════
+const canvas = document.getElementById('c');
+const renderer = new THREE.WebGLRenderer({canvas, antialias:true, powerPreference:'high-performance'});
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2.5));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.25;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x07090f);
+scene.fog = new THREE.FogExp2(0x07090f, 0.011);
+
+const CAM_Y = 5.0, CAM_Z = 10.5;
+const camera = new THREE.PerspectiveCamera(50, innerWidth/innerHeight, 0.1, 300);
+camera.position.set(0, CAM_Y, CAM_Z);
+camera.lookAt(0, 0.3, 0);
+window.addEventListener('resize', () => {
+  renderer.setSize(innerWidth, innerHeight);
+  camera.aspect = innerWidth/innerHeight;
+  camera.updateProjectionMatrix();
+});
+
+// ═══════════════════════════════════════════════════════════════
+// DIMENSIONS
+// ═══════════════════════════════════════════════════════════════
+const TW = 3.0, TL = 5.4;          // table width / length
+const TTH = 0.10;                   // table top thickness (chunky like photo)
+const TY  = 0;                      // table top centre Y
+const SURF = TY + TTH/2;           // playing surface Y
+
+const NET_H = 0.22;
+const NET_TOP = SURF + NET_H;
+
+const BALL_R = 0.072;
+const BALL_GND = SURF + BALL_R;
+
+const HW = TW/2, HL = TL/2;
+
+// Paddle sits UPRIGHT. Blade centre above table.
+// Real paddle: blade ~150mm wide × 155mm tall, handle ~100mm long
+// Game scale: blade ~0.52 wide × 0.52 tall (nearly circular like the photo)
+const BLADE_Y = SURF + 0.82;       // blade centre Y — handle stays above table
+const LEG_H   = 2.30;
+
+// ═══════════════════════════════════════════════════════════════
+// LIGHTS
+// ═══════════════════════════════════════════════════════════════
+scene.add(new THREE.AmbientLight(0x8899bb, 0.50));
+
+// Main overhead spot
+const mainSpot = new THREE.SpotLight(0xfff8f0, 320, 42, Math.PI/4.0, 0.26, 1.0);
+mainSpot.position.set(0, 16, 1.5);
+mainSpot.target.position.set(0, 0, 0);
+mainSpot.castShadow = true;
+mainSpot.shadow.mapSize.set(2048, 2048);
+mainSpot.shadow.camera.near = 5; mainSpot.shadow.camera.far = 34;
+mainSpot.shadow.bias = -0.0003;
+scene.add(mainSpot, mainSpot.target);
+
+// Fill from AI side
+const fillSpot = new THREE.SpotLight(0xb0c0ff, 80, 26, Math.PI/3, 0.5, 1.4);
+fillSpot.position.set(0, 11, -11);
+fillSpot.target.position.set(0, 0, 1);
+scene.add(fillSpot, fillSpot.target);
+
+// Rim lights
+const rimL = new THREE.PointLight(0x1a3aff, 10, 24, 1.4);
+rimL.position.set(-7, 4, 0); scene.add(rimL);
+const rimR = new THREE.PointLight(0xff1a22, 10, 24, 1.4);
+rimR.position.set( 7, 4, 0); scene.add(rimR);
+
+// Ceiling strip lights (three bars)
+[-1.5, 0, 1.5].forEach(x => {
+  const bar = new THREE.Mesh(new THREE.BoxGeometry(0.14,0.05,2.6),
+    new THREE.MeshBasicMaterial({color:0xfff8e0}));
+  bar.position.set(x, 12.5, 0); scene.add(bar);
+  const pl = new THREE.PointLight(0xfff8e0, 28, 11, 1.5);
+  pl.position.set(x, 12, 0); scene.add(pl);
+});
+
+// ═══════════════════════════════════════════════════════════════
+// TABLE — matching photo: blue surface, thick white edge, dark apron/legs
+// ═══════════════════════════════════════════════════════════════
+// Blue playing surface
+const surfMat = new THREE.MeshStandardMaterial({color:0x1a5faa, roughness:0.09, metalness:0.05});
+const tableTopMesh = new THREE.Mesh(new THREE.BoxGeometry(TW, TTH, TL), surfMat);
+tableTopMesh.position.y = TY;
+tableTopMesh.receiveShadow = true;
+scene.add(tableTopMesh);
+
+// Thick white edge band — top rim visible from camera angle
+const edgeMat = new THREE.MeshStandardMaterial({color:0xffffff, roughness:0.35, metalness:0.05});
+const EDGE_T = 0.032; // thickness of white band
+// Top face edges (visible white border around surface)
+[
+  // far/near edges (full width)
+  [TW + EDGE_T*2, EDGE_T, EDGE_T,  0,  SURF,         -HL - EDGE_T/2],
+  [TW + EDGE_T*2, EDGE_T, EDGE_T,  0,  SURF,          HL + EDGE_T/2],
+  // left/right edges
+  [EDGE_T, EDGE_T, TL,             -HW - EDGE_T/2, SURF, 0],
+  [EDGE_T, EDGE_T, TL,              HW + EDGE_T/2, SURF, 0],
+  // side faces (below surface level, show from side)
+  [TW + EDGE_T*2, TTH + 0.005, EDGE_T,  0,  TY, -HL - EDGE_T/2],
+  [TW + EDGE_T*2, TTH + 0.005, EDGE_T,  0,  TY,  HL + EDGE_T/2],
+  [EDGE_T, TTH + 0.005, TL,         -HW - EDGE_T/2, TY, 0],
+  [EDGE_T, TTH + 0.005, TL,          HW + EDGE_T/2, TY, 0],
+].forEach(([w,h,d,x,y,z]) => {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w,h,d), edgeMat);
+  m.position.set(x,y,z); scene.add(m);
+});
+
+// Dark table apron (underside body, like the black panel in photo)
+const apronMat = new THREE.MeshStandardMaterial({color:0x1a1c22, roughness:0.60, metalness:0.20});
+const APRON_H = 0.18;
+const apron = new THREE.Mesh(new THREE.BoxGeometry(TW + EDGE_T*2, APRON_H, TL + EDGE_T*2), apronMat);
+apron.position.y = SURF - TTH/2 - APRON_H/2;
+scene.add(apron);
+
+// White lines on surface
+const lMat = new THREE.MeshStandardMaterial({color:0xffffff, roughness:0.38, emissive:0x444444, emissiveIntensity:0.08});
+const lY = SURF + 0.0012;
+const addLine = (w,d,x,z) => {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w,0.003,d), lMat);
+  m.position.set(x,lY,z); scene.add(m);
+};
+addLine(TW, 0.020, 0, -HL+0.010); // far end
+addLine(TW, 0.020, 0,  HL-0.010); // near end
+addLine(0.020, TL, -HW+0.010, 0); // left
+addLine(0.020, TL,  HW-0.010, 0); // right
+addLine(0.020, TL,  0, 0);        // centre length
+addLine(TW, 0.020,  0, 0);        // centre cross
+
+// Table legs — thick square steel, like photo
+const legMat = new THREE.MeshStandardMaterial({color:0x181b22, roughness:0.40, metalness:0.55});
+[[-1,1],[-1,-1],[1,1],[1,-1]].forEach(([xs,zs]) => {
+  const leg = new THREE.Mesh(new THREE.BoxGeometry(0.08, LEG_H, 0.08), legMat);
+  leg.position.set(xs*(HW-0.10), SURF - TTH/2 - APRON_H - LEG_H/2, zs*(HL-0.14));
+  leg.castShadow = true; scene.add(leg);
+  // Foot pad
+  const foot = new THREE.Mesh(new THREE.CylinderGeometry(0.07,0.08,0.04,12), legMat);
+  foot.position.set(xs*(HW-0.10), SURF - TTH/2 - APRON_H - LEG_H - 0.02, zs*(HL-0.14));
+  scene.add(foot);
+});
+// Horizontal cross brace
+const brMat = new THREE.MeshStandardMaterial({color:0x1e2230, roughness:0.5, metalness:0.5});
+[-1,1].forEach(xs => {
+  const br = new THREE.Mesh(new THREE.BoxGeometry(0.05,0.05,TL-0.30), brMat);
+  br.position.set(xs*(HW-0.10), SURF - TTH/2 - APRON_H - 0.60, 0); scene.add(br);
+});
+
+// ═══════════════════════════════════════════════════════════════
+// NET — matching photo: black mesh, black posts with clamps
+// ═══════════════════════════════════════════════════════════════
+const postMat = new THREE.MeshStandardMaterial({color:0x111111, roughness:0.40, metalness:0.60});
+
+// Posts (black, clamp style)
+[-HW-0.055, HW+0.055].forEach(x => {
+  // Vertical post
+  const post = new THREE.Mesh(new THREE.CylinderGeometry(0.018,0.018,NET_H+0.06,10), postMat);
+  post.position.set(x, SURF + NET_H/2 + 0.03, 0); scene.add(post);
+  // Clamp bracket (small box clamping to table edge)
+  const clamp = new THREE.Mesh(new THREE.BoxGeometry(0.055,0.045,0.055), postMat);
+  clamp.position.set(x, SURF + 0.01, 0); scene.add(clamp);
+});
+// Top bar
+const topBar = new THREE.Mesh(new THREE.CylinderGeometry(0.010,0.010,TW+0.14,10), postMat);
+topBar.rotation.z = Math.PI/2; topBar.position.set(0, NET_TOP+0.006, 0); scene.add(topBar);
+
+// Net fabric — dark grey mesh look
+const netMat = new THREE.MeshStandardMaterial({
+  color:0x1a1a1a, transparent:true, opacity:0.82, side:THREE.DoubleSide, roughness:0.95});
+const netFabric = new THREE.Mesh(new THREE.PlaneGeometry(TW, NET_H, 20, 10), netMat);
+netFabric.position.set(0, SURF+NET_H/2, 0); scene.add(netFabric);
+
+// White mesh grid lines on net (like photo)
+const netGridMat = new THREE.MeshBasicMaterial({
+  color:0x888888, transparent:true, opacity:0.35, wireframe:true, side:THREE.DoubleSide});
+const netGrid = new THREE.Mesh(new THREE.PlaneGeometry(TW, NET_H, 18, 9), netGridMat);
+netGrid.position.copy(netFabric.position); scene.add(netGrid);
+
+// White top edge stripe on net
+const netTopStripe = new THREE.Mesh(new THREE.BoxGeometry(TW+0.01, 0.022, 0.008),
+  new THREE.MeshStandardMaterial({color:0xffffff, roughness:0.5}));
+netTopStripe.position.set(0, NET_TOP, 0); scene.add(netTopStripe);
+
+// ═══════════════════════════════════════════════════════════════
+// PADDLE — matching photo exactly:
+//   • Nearly circular oval blade (almost as wide as tall)
+//   • Matte black rubber on one side
+//   • Carbon fibre / light wood grain handle with vertical stripes
+//   • Flared butt with black/white accent band
+//   • Blade connects to handle neck (narrowing at junction)
+//
+// Build using a LatheGeometry approach for the oval + ShapeGeometry
+// Actually: use CylinderGeometry with scale for oval — BUT place it UPRIGHT
+// "Upright" means axis pointing in Z (toward camera), not Y.
+// CylinderGeometry axis = Y by default.
+// Rotate 90° around X → axis now points in Z → caps face ±Z → disc in XY plane ✓
+// Then scale X and Y independently to get the oval shape.
+//
+// CRITICAL: this rotation is on the MESH not the group.
+// The GROUP stays unrotated — its Y axis points up, Z toward camera.
+// ═══════════════════════════════════════════════════════════════
+
+function makeOvalDisc(rx, ry, depth, mat) {
+  // CylinderGeometry(radiusTop, radiusBottom, height, radialSeg)
+  // height = depth (thin disc), radius = 0.5 (unit), then scale
+  const geo = new THREE.CylinderGeometry(0.5, 0.5, depth, 64);
+  const mesh = new THREE.Mesh(geo, mat);
+  // Rotate around X so caps face ±Z (disc in XY plane), axis along Z
+  mesh.rotation.x = Math.PI / 2;
+  // Scale: X = width, Y = height (Y after rotation is still the "vertical" of the disc)
+  // Wait — after rotation.x = PI/2, the cylinder's Y axis maps to Z world axis.
+  // The cylinder's X and Z axes map to X and -Y world axes respectively.
+  // So to get width in world-X and height in world-Y, we scale:
+  //   mesh.scale.x = rx*2 (world X)
+  //   mesh.scale.z = ry*2 (world Y, because local Z → world Y after this rotation)
+  mesh.scale.set(rx * 2, 1, ry * 2);
+  return mesh;
+}
+
+function makePaddle(rubberColor, isPlayer) {
+  const g = new THREE.Group();
+
+  // ── Blade dimensions (nearly circular, like photo) ──
+  // Real paddle blade: ~152mm wide × 158mm tall → almost circular
+  const BRX = 0.26;   // horizontal radius (world X)
+  const BRY = 0.27;   // vertical radius   (world Y) — slightly taller
+  const BD  = 0.016;  // blade depth
+
+  // Materials
+  const woodMat = new THREE.MeshStandardMaterial({
+    color: 0xc8880a, roughness: 0.35, metalness: 0.0 });
+  const rubFrontMat = new THREE.MeshStandardMaterial({
+    color: isPlayer ? 0xcc1100 : 0x1133cc,
+    roughness: 0.80, metalness: 0.0 });
+  const rubBackMat = new THREE.MeshStandardMaterial({
+    color: 0x0a0a0a, roughness: 0.82, metalness: 0.0 });
+
+  // ── 1. Wood blade core ──
+  const blade = makeOvalDisc(BRX, BRY, BD, woodMat);
+  blade.castShadow = true;
+  g.add(blade);
+
+  // ── 2. Front rubber (player=red, ai=blue) — slightly smaller than blade ──
+  const rubFront = makeOvalDisc(BRX - 0.010, BRY - 0.010, 0.009, rubFrontMat);
+  rubFront.position.z = BD/2 + 0.005;
+  g.add(rubFront);
+
+  // ── 3. Back rubber (always black) ──
+  const rubBack = makeOvalDisc(BRX - 0.010, BRY - 0.010, 0.009, rubBackMat);
+  rubBack.position.z = -(BD/2 + 0.005);
+  g.add(rubBack);
+
+  // ── 4. Thin wood edge band around blade perimeter ──
+  // A slightly larger disc behind everything to show the wood edge
+  const edgeBand = makeOvalDisc(BRX + 0.004, BRY + 0.004, BD + 0.002,
+    new THREE.MeshStandardMaterial({color:0xa06010, roughness:0.4}));
+  edgeBand.position.z = -0.002;  // 2mm behind blade so no z-fighting with blade face
+  g.add(edgeBand);
+
+  // ── 5. Handle neck — narrows from blade bottom to handle ──
+  // The neck is a tapered box connecting blade bottom to handle top
+  // Blade bottom in world: Y = -BRY (group space, Y down)
+  // Using trapezoid approximation with a tapered cylinder
+  const neckMat = new THREE.MeshStandardMaterial({
+    color: 0xb87820, roughness: 0.38, metalness: 0.0 });
+  const neck = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.036, 0.052, 0.025, 14), neckMat);
+  neck.position.set(0, -BRY - 0.012, 0);
+  g.add(neck);
+
+  // ── 6. Handle — carbon fibre / light wood grain look ──
+  // Handle — short, proportional to blade (real paddle handle ~100mm vs blade ~160mm tall)
+  const handleL = 0.30;   // short handle, 0.30m in game scale
+  const handleMat = new THREE.MeshStandardMaterial({
+    color: 0xd0c8b8, roughness: 0.30, metalness: 0.10 });
+  // Handle top connects right at blade bottom (-BRY), slight gap for neck
+  const handleTopY = -BRY - 0.005;
+  const handleCY  = handleTopY - handleL/2;
+  const handle = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.036, 0.052, handleL, 14), handleMat);
+  handle.position.set(0, handleCY, 0);
+  handle.castShadow = true;
+  g.add(handle);
+
+  // Vertical stripe grooves on handle
+  const stripeMat = new THREE.MeshStandardMaterial({color:0x888070, roughness:0.45, metalness:0.05});
+  for (let a = 0; a < Math.PI; a += Math.PI/7) {
+    const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.005, handleL, 0.007), stripeMat);
+    stripe.rotation.y = a;
+    stripe.position.set(0, handleCY, 0);
+    g.add(stripe);
+  }
+
+  // ── 7. Accent band near butt ──
+  const bandY = handleTopY - handleL + 0.055;
+  const blackBand = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.056, 0.058, 0.040, 14),
+    new THREE.MeshStandardMaterial({color:0x111111, roughness:0.35, metalness:0.40}));
+  blackBand.position.set(0, bandY, 0); g.add(blackBand);
+
+  const whiteLine = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.057, 0.057, 0.007, 14),
+    new THREE.MeshStandardMaterial({color:0xdddddd, roughness:0.3}));
+  whiteLine.position.set(0, bandY + 0.022, 0); g.add(whiteLine);
+  const whiteLine2 = whiteLine.clone();
+  whiteLine2.position.set(0, bandY - 0.022, 0); g.add(whiteLine2);
+
+  // ── 8. Flared butt cap ──
+  const butY = handleTopY - handleL - 0.016;
+  const butt = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.065, 0.054, 0.045, 14),
+    new THREE.MeshStandardMaterial({color:0x0e0e0e, roughness:0.32, metalness:0.65}));
+  butt.position.set(0, butY, 0); g.add(butt);
+
+  // ── 9. Brand area on blade front face — subtle embossed rectangle ──
+  const brandMat = new THREE.MeshStandardMaterial({
+    color: isPlayer ? 0xaa0800 : 0x0822aa,
+    roughness: 0.9, metalness: 0.0 });
+  const brand = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.040, 0.004), brandMat);
+  brand.position.set(0, -BRY * 0.35, BD/2 + 0.013);
+  g.add(brand);
+
+  return g;
+}
+
+// ── Place paddles ──────────────────────────────────────────────
+// Player: near end (+Z), upright, slight forward lean
+const playerPaddle = makePaddle(0xcc1100, true);
+playerPaddle.position.set(0, BLADE_Y, HL - 0.30);
+playerPaddle.rotation.x = -0.25;   // lean top toward net
+scene.add(playerPaddle);
+
+// AI: far end (-Z), upright, facing player
+const aiPaddle = makePaddle(0x1133cc, false);
+aiPaddle.position.set(0, BLADE_Y, -HL + 0.30);
+aiPaddle.rotation.x = 0.25;
+scene.add(aiPaddle);
+
+// ═══════════════════════════════════════════════════════════════
+// BALL — ping pong ball (white, slightly cream, seam lines)
+// ═══════════════════════════════════════════════════════════════
+const ballMat = new THREE.MeshStandardMaterial({
+  color:0xf5f0dc, roughness:0.18, metalness:0.0,
+  emissive:0xf5f0dc, emissiveIntensity:0.04 });
+const ball = new THREE.Mesh(new THREE.SphereGeometry(BALL_R, 44, 44), ballMat);
+ball.castShadow = true; scene.add(ball);
+
+// Seams
+[0, Math.PI/2, Math.PI/3].forEach((ry,i) => {
+  const seam = new THREE.Mesh(
+    new THREE.TorusGeometry(BALL_R+0.001, 0.0018, 4, 44),
+    new THREE.MeshStandardMaterial({color:0xd4c49a, roughness:0.55}));
+  if (i===2) seam.rotation.z = Math.PI/4; else seam.rotation.y = ry;
+  ball.add(seam);
+});
+// Specular highlight
+const spec = new THREE.Mesh(new THREE.SphereGeometry(BALL_R*0.24,8,8),
+  new THREE.MeshBasicMaterial({color:0xffffff, transparent:true, opacity:0.60}));
+spec.position.set(-BALL_R*0.33, BALL_R*0.40, BALL_R*0.52); ball.add(spec);
+
+// Shadow blob
+const bShadowMat = new THREE.MeshBasicMaterial({color:0x000000, transparent:true, opacity:0.46});
+const ballShadow = new THREE.Mesh(new THREE.CircleGeometry(0.12, 28), bShadowMat);
+ballShadow.rotation.x = -Math.PI/2; ballShadow.position.y = SURF+0.003; scene.add(ballShadow);
+
+// ═══════════════════════════════════════════════════════════════
+// ENVIRONMENT
+// ═══════════════════════════════════════════════════════════════
+// Floor
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(80,80),
+  new THREE.MeshStandardMaterial({color:0x060910, roughness:0.96}));
+floor.rotation.x = -Math.PI/2;
+floor.position.y = SURF - TTH/2 - APRON_H - LEG_H - 0.07;
+floor.receiveShadow = true; scene.add(floor);
+
+// Arena walls
+const wallMat = new THREE.MeshStandardMaterial({color:0x060818, roughness:0.95});
+[[80,18,1,0,9,-26],[80,18,1,0,9,26],[1,18,52,-26,9,0],[1,18,52,26,9,0]]
+  .forEach(([w,h,d,x,y,z]) => {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w,h,d), wallMat);
+    m.position.set(x,y,z); scene.add(m);
+  });
+
+// Sponsor banners
+[0x182880, 0x801818, 0x187828, 0x701878].forEach((c, i) => {
+  [[-25, Math.PI/2],[25,-Math.PI/2]].forEach(([bx,ry]) => {
+    const b = new THREE.Mesh(new THREE.PlaneGeometry(4.8,1.6),
+      new THREE.MeshBasicMaterial({color:c}));
+    b.rotation.y = ry; b.position.set(bx, 5, -8+i*5.2); scene.add(b);
+    const bl = new THREE.PointLight(c, 2, 8, 2);
+    bl.position.set(bx>0?bx-3:bx+3, 5, -8+i*5.2); scene.add(bl);
+  });
+});
+
+// Crowd
+const crowdMat = new THREE.MeshBasicMaterial({color:0x0a0c18});
+for (let col=-17; col<=17; col+=1.3) {
+  for (let row=0; row<5; row++) {
+    const h = 0.4+Math.random()*0.55;
+    const s = new THREE.Mesh(new THREE.BoxGeometry(0.50,h,0.22), crowdMat);
+    s.position.set(col, floor.position.y+h/2, -(21+row*1.8)); scene.add(s);
+    const s2=s.clone(); s2.position.z=21+row*1.8; scene.add(s2);
+  }
+}
+
+// Subtle surface sheen
+const reflMat = new THREE.MeshStandardMaterial({color:0x2860cc, transparent:true,
+  opacity:0.055, roughness:0, metalness:1});
+const refl = new THREE.Mesh(new THREE.PlaneGeometry(TW-0.05,TL-0.05), reflMat);
+refl.rotation.x = -Math.PI/2; refl.position.y = SURF+0.002; scene.add(refl);
+
+// ═══════════════════════════════════════════════════════════════
+// GAME STATE
+// ═══════════════════════════════════════════════════════════════
+let bPos = new THREE.Vector3(0, BALL_GND+1.0, HL*0.2);
+let bVel = new THREE.Vector3(0, 0, 0);
+const bAngVel = new THREE.Vector3(0, 0, 0);
+
+let serverSide = 'player';
+let totalPoints = 0;
+let lastBounceZ = null;
+let msgTimeout = null;
+
+let playerScore=0, aiScore=0, gameState='idle', inputX=0, inputY=0;
+
+// Paddle hit box (generous for playability)
+const PHW = 0.48 + BALL_R;
+const PHH = 0.44 + BALL_R;
+const PHZ = 0.32;
+
+function updateServeIndicator() {
+  document.getElementById('serve-you').style.opacity = serverSide==='player' ? '1' : '0';
+  document.getElementById('serve-ai').style.opacity  = serverSide==='ai'     ? '1' : '0';
+}
+function showMsg(txt, ms=1200) {
+  const el = document.getElementById('rally-msg');
+  el.textContent = txt; el.style.opacity = '1';
+  if(msgTimeout) clearTimeout(msgTimeout);
+  msgTimeout = setTimeout(() => { el.style.opacity = '0'; }, ms);
+}
+
+// ═══════════════════════════════════════════════════════════════
+// INPUT
+// ═══════════════════════════════════════════════════════════════
+let mouseX=0, mouseY=0.0;   // normalised mouse position (0 = middle height)
+let keyX=0,   keyY=0.0;     // separate keyboard cursor
+let usingKeys = false;       // which input mode is active
+window.addEventListener('mousemove', e => {
+  mouseX = (e.clientX / innerWidth) * 2 - 1;
+  mouseY = 1 - (e.clientY / innerHeight) * 2;
+  usingKeys = false;
+});
+const keys={};
+window.addEventListener('keydown', e=>{
+  keys[e.key]=true;
+  if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)){
+    usingKeys=true; e.preventDefault();
+  }
+});
+window.addEventListener('keyup', e=>{ keys[e.key]=false; });
+
+const jZone=document.getElementById('jzone');
+const jBase=document.getElementById('jbase');
+const jKnob=document.getElementById('jknob');
+const J_R=55; let jActive=false, jOX=0, jOY=0, touchX=0, touchY=0;
+
+jZone.addEventListener('touchstart', e=>{
+  if(gameState!=='playing') return; e.preventDefault();
+  const t=e.changedTouches[0]; jOX=t.clientX; jOY=t.clientY; jActive=true; touchX=0; touchY=0;
+  jBase.style.left=jOX+'px'; jBase.style.top=jOY+'px';
+  jKnob.style.left=jOX+'px'; jKnob.style.top=jOY+'px';
+  jBase.style.display=jKnob.style.display='block';
+},{passive:false});
+jZone.addEventListener('touchmove', e=>{
+  if(!jActive) return; e.preventDefault();
+  const t=e.changedTouches[0];
+  const dx=Math.max(-J_R,Math.min(J_R,t.clientX-jOX));
+  const dy=Math.max(-J_R,Math.min(J_R,t.clientY-jOY));
+  jKnob.style.left=(jOX+dx)+'px'; jKnob.style.top=(jOY+dy)+'px';
+  touchX=dx/J_R; touchY=-dy/J_R;  // invert Y: drag up = paddle up
+},{passive:false});
+jZone.addEventListener('touchend',()=>{
+  jActive=false; touchX=0; touchY=0; jBase.style.display=jKnob.style.display='none';
+});
+document.getElementById('start-btn').addEventListener('click', onServe);
+document.getElementById('start-btn').addEventListener('touchend', e=>{e.preventDefault();onServe();});
+
+function onServe() {
+  if(gameState==='over'){
+    playerScore=0; aiScore=0; totalPoints=0; serverSide='player';
+    document.getElementById('s-player').textContent='0';
+    document.getElementById('s-ai').textContent='0';
+  }
+  resetBall();
+  gameState='playing';
+  updateServeIndicator();
+  document.getElementById('overlay').classList.add('hidden');
+}
+
+function resetBall() {
+  paddleSwinging = false;  // cancel any pending swing animation
+  const toPlayer = serverSide === 'player';
+  const sp = 0.038 + Math.random()*0.008;
+  const startZ = toPlayer ? HL * 0.40 : -HL * 0.40;
+  const vz     = toPlayer ? -sp : sp;  // toward opponent
+  bPos.set((Math.random()-0.5)*0.25, BALL_GND + 0.15, startZ);  // lower start
+  bVel.set((Math.random()-0.5)*0.008, 0.045, vz);  // lower arc — more realistic serve
+  lastBounceZ = null;
+  bAngVel.set(0, 0, 0);
+}
+
+function awardPoint(toAI, reason) {
+  if(toAI){ aiScore++;  document.getElementById('s-ai').textContent = aiScore; }
+  else     { playerScore++; document.getElementById('s-player').textContent = playerScore; }
+  if(reason) showMsg(reason);
+  totalPoints++;
+  const switchEvery = (playerScore >= 10 && aiScore >= 10) ? 1 : 2;
+  if(totalPoints % switchEvery === 0) serverSide = serverSide==='player' ? 'ai' : 'player';
+  updateServeIndicator();
+  if(!checkWin()) resetBall();
+}
+
+// ═══════════════════════════════════════════════════════════════
+// UPDATE
+// ═══════════════════════════════════════════════════════════════
+const clock = new THREE.Clock();
+let aiTargetX=0, camShakeT=0, paddleSwinging=false;
+
+function update(dt) {
+  if(gameState!=='playing') return;
+  dt = Math.min(dt, 1/30);  // cap at 30fps equivalent — prevents teleport on tab refocus
+
+  // ── Input ─────────────────────────────────────────────────────────
+  if(jActive) {
+    inputX = touchX; inputY = touchY;
+  } else {
+    // Arrow keys move a virtual cursor independently of mouse
+    if(keys['ArrowLeft'])  keyX = Math.max(-1, keyX - dt*3.0);
+    if(keys['ArrowRight']) keyX = Math.min(1,  keyX + dt*3.0);
+    if(keys['ArrowUp'])    keyY = Math.min(1,  keyY + dt*3.0);
+    if(keys['ArrowDown'])  keyY = Math.max(-1, keyY - dt*3.0);
+    // Use whichever input moved most recently
+    inputX = usingKeys ? keyX : mouseX;
+    inputY = usingKeys ? keyY : mouseY;
+  }
+
+  // ── Player paddle movement ────────────────────────────────────────
+  const BRY = 0.27;
+  const padMinY = SURF + BRY + 0.04;
+  const padMaxY = SURF + 1.20;
+  const padMinX = -(HW + 0.2);
+  const padMaxX =  (HW + 0.2);
+  const tgtX = padMinX + (inputX * 0.5 + 0.5) * (padMaxX - padMinX);
+  const tgtY = padMinY + (inputY * 0.5 + 0.5) * (padMaxY - padMinY);
+  const lerpSpeed = 1 - Math.pow(0.001, dt * 4.0);  // fast, responsive
+  playerPaddle.position.x += (tgtX - playerPaddle.position.x) * lerpSpeed;
+  playerPaddle.position.y += (tgtY - playerPaddle.position.y) * lerpSpeed;
+  if(playerPaddle.position.y < padMinY) playerPaddle.position.y = padMinY;
+  playerPaddle.position.z = HL - 0.30;
+
+  // Paddle tilt — only when not mid-swing (swing is controlled by setTimeout)
+  if(!paddleSwinging) {
+    const moveX = tgtX - playerPaddle.position.x;
+    const moveY = tgtY - playerPaddle.position.y;
+    playerPaddle.rotation.z = -moveX * 0.6;
+    playerPaddle.rotation.x = -0.25 + moveY * 0.15;
+  }
+
+  // ── AI paddle movement ────────────────────────────────────────────
+  const ap = aiPaddle.position;
+  ap.z = -HL + 0.30;
+  const BRY_AI = 0.27;
+  const aiMinY = SURF + BRY_AI + 0.04;
+  const aiMaxY = SURF + 1.80;
+
+  if(bVel.z < 0) {
+    // Predict where ball will be when it reaches AI's paddle Z
+    const distZ = ap.z - bPos.z;  // distance to AI paddle (negative)
+    // bVel.z is in units per 60fps-frame; convert to seconds for prediction
+    const timeToArrival = bVel.z !== 0 ? (distZ / bVel.z) / 60 : 0.5;  // seconds
+    const velY_ps = bVel.y * 60;        // velocity in units/second
+    const grav_ps = 0.0025 * 60;        // gravity in units/second (0.15)
+    const predictY = bPos.y + velY_ps * timeToArrival - 0.5 * grav_ps * timeToArrival * timeToArrival;
+    const targetY = Math.max(aiMinY, Math.min(aiMaxY, predictY));
+    const aiLerp = 1 - Math.pow(0.01, dt * 1.4);
+    aiTargetX += (bPos.x - aiTargetX) * aiLerp;
+    ap.y += (targetY - ap.y) * aiLerp;
+  } else {
+    const driftLerp = 1 - Math.pow(0.01, dt * 0.8);
+    aiTargetX += (0 - aiTargetX) * driftLerp;
+    ap.y += (BLADE_Y - ap.y) * driftLerp;
+  }
+  const aiXLerp = 1 - Math.pow(0.01, dt * 1.6);
+  ap.x += (aiTargetX - ap.x) * aiXLerp;
+  ap.x = Math.max(-HW + 0.16, Math.min(HW - 0.16, ap.x));
+  ap.y = Math.max(aiMinY, Math.min(aiMaxY, ap.y));
+
+  // ── Ball physics (frame-rate independent) ────────────────────────
+  const physScale = dt * 60;   // 1.0 at 60fps, 0.5 at 120fps etc.
+  bVel.y -= 0.0025 * physScale;
+  bPos.x += bVel.x * physScale;
+  bPos.y += bVel.y * physScale;
+  bPos.z += bVel.z * physScale;
+
+  // Spin (uses physScale = dt*60, frame-rate independent)
+  bAngVel.x += bVel.z * 0.9 * physScale;
+  bAngVel.z -= bVel.x * 0.9 * physScale;
+  bAngVel.y += bVel.x * 0.4 * physScale;
+  bAngVel.multiplyScalar(Math.pow(0.985, physScale));
+  ball.rotation.x += bAngVel.x * 0.016;
+  ball.rotation.y += bAngVel.y * 0.016;
+  ball.rotation.z += bAngVel.z * 0.016;
+
+  // (ball mesh update moved to after physics corrections below)
+
+  // ── Camera ────────────────────────────────────────────────────────
+  const camLerp = 1 - Math.pow(0.5, dt * 60 * 0.015);
+  camera.position.x += (bPos.x * 0.05 - camera.position.x) * camLerp;
+  if(camShakeT > 0) {
+    camShakeT -= dt;
+    camera.position.y = CAM_Y + (Math.random()-0.5) * 0.08 * (camShakeT / 0.18);
+  } else {
+    const camYLerp = 1 - Math.pow(0.5, dt * 60 * 0.1);
+    camera.position.y += (CAM_Y - camera.position.y) * camYLerp;
+  }
+  camera.lookAt(0, 0.5, 0);
+
+  // ── Table bounce ──────────────────────────────────────────────────
+  const overTable = Math.abs(bPos.x) < HW && Math.abs(bPos.z) < HL;
+  let justBounced = false;
+  if(bPos.y < BALL_GND && overTable) {
+    bPos.y  = BALL_GND;
+    bVel.y  = Math.abs(bVel.y) * 0.65;
+    bVel.x *= Math.pow(0.95, physScale);
+    bVel.z *= Math.pow(0.97, physScale);
+    if(bVel.y < 0.012) bVel.y = 0.012;
+    justBounced = true;
+    lastBounceZ = bPos.z >= 0 ? 'near' : 'far';
+    // Correct ball mesh position after bounce so it never renders inside table
+    ball.position.copy(bPos);
+    ballShadow.position.x = bPos.x;
+    ballShadow.position.z = bPos.z;
+  }
+
+  // ── Ball mesh + shadow (updated here, after all physics corrections) ──
+  ball.position.copy(bPos);
+  ballShadow.visible = overTable;
+  ballShadow.position.x = bPos.x;
+  ballShadow.position.z = bPos.z;
+  if(overTable) {
+    const ha = bPos.y - BALL_GND;
+    bShadowMat.opacity = Math.max(0, 0.48 - ha * 0.11);
+    ballShadow.scale.setScalar(Math.max(0.2, 1 - ha * 0.09));
+  }
+
+  // ── Ball fell below floor ─────────────────────────────────────────
+  if(bPos.y < SURF - 0.40) {
+    // lastBounceZ tells us which side it last landed on — that side loses
+    // null means it never bounced (e.g. went straight off edge) — no point, just reset
+    if(lastBounceZ === 'near') { awardPoint(true,  ''); return; }  // player's side → AI scores
+    if(lastBounceZ === 'far')  { awardPoint(false, ''); return; }  // AI's side → player scores
+    resetBall(); return;  // never bounced — just reset, no point
+  }
+
+  // ── Player paddle hit ─────────────────────────────────────────────
+  const pp = playerPaddle.position;
+  if(bVel.z > 0
+    && bPos.z > pp.z - PHZ && bPos.z < pp.z + PHZ * 0.5
+    && Math.abs(bPos.x - pp.x) < PHW
+    && bPos.y > pp.y - PHH && bPos.y < pp.y + PHH) {
+
+    bVel.z = -Math.abs(bVel.z) * 1.15;             // return faster than incoming
+    bVel.y = Math.max(Math.abs(bVel.y) * 0.80 + 0.030, 0.062);
+    bVel.x += (bPos.x - pp.x) * 0.10;
+    bVel.x = Math.max(-0.08, Math.min(0.08, bVel.x));  // cap lateral drift
+    bVel.z = Math.max(bVel.z, -0.18);  // cap max return speed
+    bPos.z = pp.z - PHZ;  // place ball just in front of player paddle
+    bAngVel.x -= 8.0;
+    bAngVel.z += (bPos.x - pp.x) * 12.0;
+    bAngVel.y += (bPos.x - pp.x) * 6.0;
+    lastBounceZ = null;
+    paddleSwinging = true;
+    playerPaddle.rotation.x = -0.50;
+    setTimeout(() => { paddleSwinging = false; playerPaddle.rotation.x = -0.25; }, 160);
+    camShakeT = 0.18;
+  }
+
+  // ── AI paddle hit ─────────────────────────────────────────────────
+  if(bVel.z < 0
+    && bPos.z < ap.z + PHZ * 0.5 && bPos.z > ap.z - PHZ
+    && Math.abs(bPos.x - ap.x) < PHW
+    && bPos.y > ap.y - PHH && bPos.y < ap.y + PHH) {
+
+    // Aim toward a random spot on the player's half of the table
+    const aimX = (Math.random() - 0.5) * (HW * 1.2);  // safely within table width
+    const aimZ = HL * 0.5;                              // land mid-player-side
+    const dz   = aimZ - ap.z;                           // distance to target Z
+    const speed = 0.065 + Math.random() * 0.020;  // faster than serve
+
+    bVel.z = speed;
+    bVel.x = (aimX - bPos.x) / dz * speed;
+    bVel.x = Math.max(-0.06, Math.min(0.06, bVel.x));
+    bVel.y = Math.max(Math.abs(bVel.y) * 0.75 + 0.030, 0.062);
+    // Push ball well clear of net zone so net check can't fire same frame
+    bPos.z = ap.z + PHZ;  // place ball just in front of AI paddle
+    bAngVel.x += 8.0;
+    bAngVel.z += bVel.x * 8.0;
+    lastBounceZ = null;
+    aiPaddle.rotation.x = 0.50;
+    setTimeout(() => { aiPaddle.rotation.x = 0.25; }, 160);
+  }
+
+  // ── Net collision ─────────────────────────────────────────────────────
+  const NET_Z = 0.034 + BALL_R;
+  if(!justBounced && Math.abs(bPos.z) < NET_Z && bPos.y < NET_TOP + BALL_R) {
+    awardPoint(bVel.z < 0, 'Net!'); return;
+  }
+
+  // ── End zone scoring ──────────────────────────────────────────────
+  if(bPos.z > HL)         { awardPoint(true,  ''); return; }  // past player's end
+  if(bPos.z < -HL)        { awardPoint(false, ''); return; }  // past AI's end
+}
+
+function checkWin(){
+  const p = playerScore, a = aiScore;
+  // ITTF: first to 11, must lead by 2; deuce at 10-10 then alternate serves each point
+  if(Math.max(p,a) < 11) return false;
+  if(Math.abs(p-a) < 2) return false;
+  gameState='over';
+  // Update serve indicator
+  document.getElementById('serve-you').style.opacity='0';
+  document.getElementById('serve-ai').style.opacity='0';
+  document.getElementById('ov-title').textContent=p>a?'You Win! 🏆':'AI Wins';
+  document.getElementById('ov-sub').textContent=`${p} — ${a}`;
+  document.getElementById('start-btn').textContent='Play Again';
+  document.getElementById('overlay').classList.remove('hidden');
+  return true;
+}
+
+// ═══════════════════════════════════════════════════════════════
+// RENDER LOOP
+// ═══════════════════════════════════════════════════════════════
+function animate(){
+  requestAnimationFrame(animate);
+  update(clock.getDelta());
+  renderer.render(scene,camera);
+}
+animate();
+</script>
+</body>
+</html>
